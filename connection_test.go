@@ -116,3 +116,46 @@ func TestReceiveLoop_NoRaceOnEOF(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestSendCommandPeerDisconnect(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	c := newConnection(client, false, DefaultOptions)
+	defer c.Close()
+	disconnected := make(chan struct{})
+	go c.disconnectLoop(func() { close(disconnected) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := c.SendCommand(ctx, command.Exit{})
+		result <- err
+	}()
+
+	// Read the complete command, then disconnect without replying.
+	if err := server.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(server)
+	for _, want := range []string{"exit\r\n", "\r\n"} {
+		if got, err := reader.ReadString('\n'); err != nil || got != want {
+			t.Fatalf("read %q, %v; want %q", got, err, want)
+		}
+	}
+	server.Close()
+
+	select {
+	case err := <-result:
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("command error = %v, context error = %v", err, ctx.Err())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("command still waiting after disconnect")
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("disconnect callback did not run")
+	}
+}

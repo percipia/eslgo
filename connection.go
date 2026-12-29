@@ -80,7 +80,7 @@ func newConnection(c net.Conn, outbound bool, opts Options) *Conn {
 			TypeEventXML:    make(chan *RawResponse),
 			TypeEventJSON:   make(chan *RawResponse),
 			TypeAuthRequest: make(chan *RawResponse, 1), // Buffered to ensure we do not lose the initial auth request before we are setup to respond
-			TypeDisconnect:  make(chan *RawResponse),
+			TypeDisconnect:  make(chan *RawResponse, 1), // Keep an early EOF until the disconnect handler is ready.
 		},
 		runningContext: runningContext,
 		stopFunc:       stop,
@@ -166,6 +166,9 @@ func (c *Conn) SendCommand(ctx context.Context, cmd command.Command) (*RawRespon
 			return nil, errors.New("connection closed")
 		}
 		return response, nil
+	case <-c.runningContext.Done():
+		// Close cancels this context before waiting for our read lock.
+		return nil, errors.New("connection closed")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
